@@ -1,0 +1,31 @@
+import { Module } from "@nestjs/common"
+import { ConfigModule, ConfigService } from "@nestjs/config"
+import { TypeOrmModule } from "@nestjs/typeorm"
+import { Itinerary } from "../entities/itinerary.entity"
+import { User } from "../entities/user.entity"
+import { parseDatabaseUrl } from "./database-url"
+
+@Module({
+  imports: [
+    TypeOrmModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => {
+        const databaseUrl = config.get<string>("DATABASE_URL")
+        if (!databaseUrl) {
+          throw new Error("DATABASE_URL is required")
+        }
+
+        const connection = parseDatabaseUrl(databaseUrl)
+        return {
+          type: "mysql" as const,
+          ...connection,
+          entities: [User, Itinerary],
+          synchronize: config.get<string>("TYPEORM_SYNC") === "true",
+          logging: config.get<string>("TYPEORM_LOGGING") === "true",
+        }
+      },
+    }),
+  ],
+})
+export class DatabaseModule {}
