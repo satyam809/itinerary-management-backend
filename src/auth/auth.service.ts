@@ -58,30 +58,6 @@ export class AuthService {
     return this.tokenResponse(user)
   }
 
-  async upsertGoogleUser(input: { email: string; name?: string | null; image?: string | null }) {
-    const email = input.email.trim().toLowerCase()
-    const name = input.name?.trim() ? input.name.trim().slice(0, 255) : null
-    const image = input.image?.trim() ? input.image.trim().slice(0, 512) : null
-
-    const existing = await this.users.findOne({ where: { email } })
-    if (existing) {
-      return this.users.save(
-        this.users.merge(existing, {
-          ...(name ? { name } : {}),
-          ...(image ? { image } : {}),
-        }),
-      )
-    }
-
-    return this.users.save(
-      this.users.create({
-        email,
-        name,
-        image,
-      }),
-    )
-  }
-
   signToken(user: { id: string; email: string }) {
     return this.jwt.sign({ sub: user.id, email: user.email })
   }

@@ -7,13 +7,6 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost) {
     const response = host.switchToHttp().getResponse<Response>()
-    const request = host.switchToHttp().getRequest<{ url?: string }>()
-
-    if ((request.url || "").includes("/auth/google/callback")) {
-      const frontend = process.env.FRONTEND_URL || "http://localhost:3000"
-      this.sendBrowserRedirect(response, `${frontend}/login?error=google`)
-      return
-    }
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus()
@@ -34,16 +27,6 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
     this.logger.error(exception instanceof Error ? exception.stack : exception)
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({ error: "Internal server error" })
-  }
-
-  private sendBrowserRedirect(response: Response, url: string) {
-    const target = JSON.stringify(url)
-    response
-      .status(200)
-      .type("html")
-      .send(
-        `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sign-in</title></head><body><script>location.replace(${target})</script></body></html>`,
-      )
   }
 
   /** Bodies we build ourselves already use `{ error }` and omit Nest's `statusCode`. */

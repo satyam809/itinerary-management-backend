@@ -6,7 +6,6 @@ import { TypeOrmModule } from "@nestjs/typeorm"
 import { User } from "../entities/user.entity"
 import { AuthController } from "./auth.controller"
 import { AuthService } from "./auth.service"
-import { GoogleStrategy } from "./google.strategy"
 import { JwtStrategy } from "./jwt.strategy"
 
 @Module({
@@ -23,7 +22,7 @@ import { JwtStrategy } from "./jwt.strategy"
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, GoogleStrategy],
+  providers: [AuthService, JwtStrategy],
   exports: [AuthService],
 })
 export class AuthModule {}

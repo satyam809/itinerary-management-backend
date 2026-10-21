@@ -29,7 +29,7 @@ async function main() {
         id: createId(),
         name: "Demo Traveler",
         email: "demo@example.com",
-        image: "https://lh3.googleusercontent.com/a/default-user",
+        image: null,
       }),
     )
   }
