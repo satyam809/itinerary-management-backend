@@ -5,11 +5,21 @@ import { ApiExceptionFilter } from "./common/filters/api-exception.filter"
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule)
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000"
+  const frontendUrls = (process.env.FRONTEND_URL || "http://localhost:3000")
+    .split(",")
+    .map((url) => url.trim().replace(/\/$/, ""))
+    .filter(Boolean)
 
   app.enableCors({
-    origin: frontendUrl,
+    origin: (origin: string | undefined, callback: (error: Error | null, allow?: boolean) => void) => {
+      if (!origin || frontendUrls.includes(origin.replace(/\/$/, ""))) {
+        callback(null, true)
+        return
+      }
+      callback(new Error(`Origin not allowed by CORS: ${origin}`))
+    },
     credentials: true,
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
   })
   app.useGlobalPipes(
