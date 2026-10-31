@@ -42,7 +42,7 @@ jobs:
           chmod 600 ~/.ssh/known_hosts
       - run: |
           ssh -o StrictHostKeyChecking=yes "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            'cd ~/apps/backend && \
+            'cd ~/apps/itinerary-management-backend && \
              git fetch origin main && \
              git checkout main && \
              git pull --ff-only origin main && \
