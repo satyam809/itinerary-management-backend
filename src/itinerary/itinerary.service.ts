@@ -175,6 +175,23 @@ export class ItineraryService {
     return itinerary
   }
 
+  async updateForUser(userId: string, id: number, body: Record<string, unknown>) {
+    const itinerary = await this.getForUser(userId, id)
+    const input = this.parseGenerateBody(body)
+
+    itinerary.destination = input.destination
+    itinerary.days = input.numberOfDays
+    itinerary.destinationType = input.destinationType
+    itinerary.travelStyle = input.travelStyle
+    itinerary.budget = input.budget
+    itinerary.startingLocation = input.startingLocation
+    if (typeof body.content === "string" && body.content.trim()) {
+      itinerary.content = body.content.trim()
+    }
+
+    return this.itineraries.save(itinerary)
+  }
+
   private async persistGeneratedItinerary(
     text: string,
     raw: unknown,
