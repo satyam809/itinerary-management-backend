@@ -1,59 +1,60 @@
-import { ConflictException, Injectable, UnauthorizedException } from "@nestjs/common"
+import { Injectable, InternalServerErrorException, UnauthorizedException } from "@nestjs/common"
+import { ConfigService } from "@nestjs/config"
 import { JwtService } from "@nestjs/jwt"
 import { InjectRepository } from "@nestjs/typeorm"
-import * as bcrypt from "bcryptjs"
+import { OAuth2Client } from "google-auth-library"
 import { Repository } from "typeorm"
 import { User } from "../entities/user.entity"
 import { toPublicUser } from "./auth-user"
-import { LoginDto } from "./dto/login.dto"
-import { RegisterDto } from "./dto/register.dto"
+import { GoogleLoginDto } from "./dto/google-login.dto"
 
 @Injectable()
 export class AuthService {
+  private readonly googleClient = new OAuth2Client()
+
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly jwt: JwtService,
+    private readonly config: ConfigService,
   ) {}
 
-  async register(input: RegisterDto) {
-    const email = input.email.trim().toLowerCase()
-    const name = input.name?.trim() ? input.name.trim().slice(0, 255) : null
-    const passwordHash = await bcrypt.hash(input.password, 10)
-
-    const existing = await this.users.findOne({ where: { email } })
-    if (existing?.passwordHash) {
-      throw new ConflictException("An account with this email already exists")
+  async googleLogin(input: GoogleLoginDto) {
+    const clientId = this.config.get<string>("GOOGLE_CLIENT_ID")
+    if (!clientId) {
+      throw new InternalServerErrorException("Google sign-in is not configured")
     }
 
+    let payload
+    try {
+      const ticket = await this.googleClient.verifyIdToken({
+        idToken: input.credential,
+        audience: clientId,
+      })
+      payload = ticket.getPayload()
+    } catch {
+      throw new UnauthorizedException("Invalid Google credential")
+    }
+
+    if (!payload?.email || payload.email_verified !== true) {
+      throw new UnauthorizedException("A verified Google email is required")
+    }
+
+    const email = payload.email.trim().toLowerCase()
+    const existing = await this.users.findOne({ where: { email } })
+    const profile = {
+      name: payload.name?.slice(0, 255) || existing?.name || null,
+      image: payload.picture?.slice(0, 512) || existing?.image || null,
+      emailVerified: existing?.emailVerified ?? new Date(),
+    }
     const user = existing
-      ? await this.users.save(
-          this.users.merge(existing, {
-            passwordHash,
-            name: name ?? existing.name,
-          }),
-        )
+      ? await this.users.save(this.users.merge(existing, profile))
       : await this.users.save(
           this.users.create({
             email,
-            name,
-            passwordHash,
+            ...profile,
+            passwordHash: null,
           }),
         )
-
-    return this.tokenResponse(user)
-  }
-
-  async login(input: LoginDto) {
-    const email = input.email.trim().toLowerCase()
-    const user = await this.users.findOne({ where: { email } })
-    if (!user?.passwordHash) {
-      throw new UnauthorizedException("Invalid email or password")
-    }
-
-    const matches = await bcrypt.compare(input.password, user.passwordHash)
-    if (!matches) {
-      throw new UnauthorizedException("Invalid email or password")
-    }
 
     return this.tokenResponse(user)
   }

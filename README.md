@@ -15,6 +15,8 @@ Fill in `.env` (database, Ollama, and an optional Unsplash key).
 
 Tables should already match the `User` / `Itinerary` entities. For a fresh empty database you can set `TYPEORM_SYNC=true` once, start the API, then set it back to `false`.
 
+Configure `GOOGLE_CLIENT_ID` in the API environment and the same web client ID as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` in the frontend. Add the frontend URL to the OAuth client's authorized JavaScript origins.
+
 ```bash
 npm run db:seed   # optional demo data
 npm run start:dev
@@ -26,8 +28,7 @@ The API listens on `http://localhost:3001`.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| POST | `/auth/register` | Public | Email and password sign up |
-| POST | `/auth/login` | Public | Email and password sign in |
+| POST | `/auth/google` | Public | Verify a Google ID token and sign in or create an account |
 | GET | `/auth/me` | Bearer | Current user |
 | POST | `/itineraries/generate` | Bearer | Generate and save an itinerary |
 | GET | `/itineraries` | Bearer | List the signed-in user's itineraries |
