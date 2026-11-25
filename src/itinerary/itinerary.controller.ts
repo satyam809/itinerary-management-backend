@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Param, ParseIntPipe, Post, Put, Res, UseGuards } from "@nestjs/common"
+import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, ParseIntPipe, Post, Put, Res, UseGuards } from "@nestjs/common"
 import { Response } from "express"
 import { AuthUser } from "../auth/auth-user"
 import { JwtAuthGuard } from "../auth/jwt-auth.guard"
@@ -31,6 +31,15 @@ export class ItineraryController {
     @Body() body: Record<string, unknown>,
   ) {
     return this.itineraries.updateForUser(user.id, id, body)
+  }
+
+  @Delete(":id")
+  @HttpCode(204)
+  delete(
+    @CurrentUser() user: AuthUser,
+    @Param("id", ParseIntPipe) id: number,
+  ) {
+    return this.itineraries.deleteForUser(user.id, id)
   }
 
   @Post("generate")

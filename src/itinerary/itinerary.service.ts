@@ -192,6 +192,11 @@ export class ItineraryService {
     return this.itineraries.save(itinerary)
   }
 
+  async deleteForUser(userId: string, id: number) {
+    const itinerary = await this.getForUser(userId, id)
+    await this.itineraries.remove(itinerary)
+  }
+
   private async persistGeneratedItinerary(
     text: string,
     raw: unknown,
