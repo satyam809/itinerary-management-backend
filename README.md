@@ -24,6 +24,10 @@ npm run start:dev
 
 The API listens on `http://localhost:3001`.
 
+## API documentation
+
+Start the API, then open Swagger UI at [http://localhost:3001/api/docs](http://localhost:3001/api/docs). The OpenAPI JSON document is available at [http://localhost:3001/api/docs-json](http://localhost:3001/api/docs-json). Protected endpoints use the JWT returned by `POST /auth/google`; in Swagger UI, choose **Authorize** and enter the token.
+
 ## Routes
 
 | Method | Path | Auth | Purpose |
@@ -36,3 +40,5 @@ The API listens on `http://localhost:3001`.
 | GET | `/places/search?q=` | Bearer | Place suggestions (OpenStreetMap Nominatim) |
 | GET | `/photos/search?query=` | Bearer | Optional trip photo (Unsplash) |
 | GET | `/users` | Public | Empty user list kept from the previous API |
+
+Swagger also documents `PUT /itineraries/:id` (update) and `DELETE /itineraries/:id` (delete).

@@ -1,10 +1,30 @@
 import { ValidationPipe } from "@nestjs/common"
 import { NestFactory } from "@nestjs/core"
+import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger"
 import { AppModule } from "./app.module"
 import { ApiExceptionFilter } from "./common/filters/api-exception.filter"
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule)
+  const swaggerConfig = new DocumentBuilder()
+    .setTitle("Itinerary Creation API")
+    .setDescription("Authentication, itinerary management, place search, and trip photo endpoints.")
+    .setVersion("1.0")
+    .addBearerAuth(
+      {
+        type: "http",
+        scheme: "bearer",
+        bearerFormat: "JWT",
+        description: "JWT returned by POST /auth/google",
+      },
+      "bearer",
+    )
+    .build()
+  const swaggerDocument = SwaggerModule.createDocument(app, swaggerConfig)
+  SwaggerModule.setup("api/docs", app, swaggerDocument, {
+    jsonDocumentUrl: "api/docs-json",
+  })
+
   const frontendUrls = (process.env.FRONTEND_URL || "http://localhost:3000")
     .split(",")
     .map((url) => url.trim().replace(/\/$/, ""))
