@@ -11,7 +11,7 @@ npm install
 cp .env.example .env
 ```
 
-Fill in `.env` (database, Ollama, and an optional Unsplash key).
+Fill in `.env` (database, a Gemini API key, and an optional Unsplash key).
 
 Tables should already match the `User` / `Itinerary` entities. For a fresh empty database you can set `TYPEORM_SYNC=true` once, start the API, then set it back to `false`.
 

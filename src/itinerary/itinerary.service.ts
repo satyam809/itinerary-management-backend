@@ -1,4 +1,12 @@
-import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from "@nestjs/common"
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+} from "@nestjs/common"
 import { ConfigService } from "@nestjs/config"
 import { InjectRepository } from "@nestjs/typeorm"
 import { Repository } from "typeorm"
@@ -39,6 +47,8 @@ type GenerateBody = {
 
 const REQUIRED_FIELDS =
   "`destination`, `numberOfDays` (1-30), `destinationType`, `travelStyle`, `budget`, and `startingLocation` are required"
+const GEMINI_API_URL =
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
 
 @Injectable()
 export class ItineraryService {
@@ -83,25 +93,27 @@ export class ItineraryService {
 
   async generate(input: GenerateBody, user: AuthUser) {
     const prompt = buildItineraryPrompt(input)
-    const ollamaUrl = this.config.get<string>("OLLAMA_URL") || "https://ollama.com/api/generate"
-    const ollamaModel = this.config.get<string>("OLLAMA_MODEL") || "gpt-oss:120b"
-    const headers: Record<string, string> = { "Content-Type": "application/json" }
-    const apiKey = this.config.get<string>("OLLAMA_API_KEY")
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`
+    const apiKey = this.config.get<string>("GEMINI_API_KEY")?.trim()
+    if (!apiKey) {
+      throw new InternalServerErrorException("Gemini API key is not configured")
     }
 
     let res: Response
     try {
-      res = await fetch(ollamaUrl, {
+      res = await fetch(GEMINI_API_URL, {
         method: "POST",
-        headers,
-        body: JSON.stringify({ model: ollamaModel, prompt, stream: false, format: "json" }),
+        headers: {
+          "Content-Type": "application/json",
+          "X-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+        }),
       })
     } catch (fetchErr) {
-      this.logger.error("Network error contacting Ollama", fetchErr instanceof Error ? fetchErr.stack : String(fetchErr))
+      this.logger.error("Network error contacting Gemini", fetchErr instanceof Error ? fetchErr.stack : String(fetchErr))
       throw new HttpException(
-        { error: "Network error when contacting Ollama service", detail: String(fetchErr) },
+        { error: "Network error when contacting Gemini service", detail: String(fetchErr) },
         HttpStatus.BAD_GATEWAY,
       )
     }
@@ -116,32 +128,28 @@ export class ItineraryService {
         data = null
       }
     } catch (error) {
-      this.logger.error("Failed reading Ollama response body", error instanceof Error ? error.stack : String(error))
+      this.logger.error("Failed reading Gemini response body", error instanceof Error ? error.stack : String(error))
     }
 
     if (!res.ok) {
       const headersObj = Object.fromEntries(res.headers.entries())
       const result: Record<string, unknown> = {
-        error: "Ollama service returned non-OK status",
+        error: "Gemini service returned non-OK status",
         status: res.status,
         headers: headersObj,
         body: textBody,
       }
       if (res.status === 401) {
-        result.hint =
-          "401 Unauthorized — check OLLAMA_API_KEY and OLLAMA_URL; cloud endpoints typically require a bearer API key."
+        result.hint = "401 Unauthorized — check that GEMINI_API_KEY is valid and enabled for the Gemini API."
       }
       throw new HttpException(result, HttpStatus.BAD_GATEWAY)
     }
 
     const extracted = this.extractText(data)
-    if (!extracted && textBody) {
-      return this.persistGeneratedItinerary(textBody, textBody, input, user)
-    }
     if (!extracted) {
       throw new HttpException(
         {
-          error: "Invalid response from Ollama service",
+          error: "Invalid response from Gemini service",
           status: res.status,
           headers: Object.fromEntries(res.headers.entries()),
           body: textBody,
@@ -244,38 +252,29 @@ export class ItineraryService {
   }
 
   private extractText(data: unknown): string | null {
-    if (data == null || typeof data !== "object" && typeof data !== "string") {
+    if (data == null || typeof data !== "object") {
       return null
     }
-    if (typeof data === "string") return data
 
     const record = data as Record<string, unknown>
-    if (typeof record.output === "string") return record.output
-    if (typeof record.text === "string") return record.text
-    if (typeof record.response === "string") return record.response
-    if (Array.isArray(record.results) && record.results.length) {
-      return record.results
-        .map((item) => {
-          if (item && typeof item === "object") {
-            const row = item as Record<string, unknown>
-            return (row.text ?? row.content ?? String(item)) as string
-          }
-          return String(item)
-        })
-        .join("\n")
-    }
-    if (Array.isArray(record.responses) && record.responses.length) {
-      return record.responses
-        .map((item) => {
-          if (item && typeof item === "object") {
-            const row = item as Record<string, unknown>
-            return (row.content ?? row.text ?? String(item)) as string
-          }
-          return String(item)
-        })
-        .join("\n")
-    }
-    return null
+    const candidates = record.candidates
+    if (!Array.isArray(candidates) || candidates.length === 0) return null
+
+    const candidate = candidates[0]
+    if (candidate == null || typeof candidate !== "object") return null
+    const content = (candidate as Record<string, unknown>).content
+    if (content == null || typeof content !== "object") return null
+    const parts = (content as Record<string, unknown>).parts
+    if (!Array.isArray(parts)) return null
+
+    const text = parts
+      .filter((part): part is Record<string, unknown> => part != null && typeof part === "object")
+      .map((part) => part.text)
+      .filter((part): part is string => typeof part === "string")
+      .join("")
+      .trim()
+
+    return text || null
   }
 
   private async saveItinerary(input: SaveItineraryInput) {
