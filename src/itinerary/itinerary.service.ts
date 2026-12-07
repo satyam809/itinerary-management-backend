@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -12,6 +13,7 @@ import { InjectRepository } from "@nestjs/typeorm"
 import { Repository } from "typeorm"
 import { AuthUser } from "../auth/auth-user"
 import { Itinerary } from "../entities/itinerary.entity"
+import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
 import { BUDGETS, DESTINATION_TYPES, isAllowedOption, TRAVEL_STYLES } from "./itinerary.options"
 import { buildItineraryPrompt, normalizeGeneratedItinerary } from "./itinerary.prompt"
@@ -57,6 +59,7 @@ export class ItineraryService {
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Itinerary) private readonly itineraries: Repository<Itinerary>,
+    @InjectRepository(ItineraryShare) private readonly shares: Repository<ItineraryShare>,
     private readonly config: ConfigService,
   ) {}
 
@@ -163,28 +166,117 @@ export class ItineraryService {
   }
 
   async listForUser(userId: string) {
-    return this.itineraries.find({
-      where: { userId },
-      order: { createdAt: "DESC" },
-    })
+    const [owned, shared] = await Promise.all([
+      this.itineraries.find({
+        where: { userId },
+        order: { createdAt: "DESC" },
+      }),
+      this.shares.find({
+        where: { userId },
+        relations: { itinerary: true },
+      }),
+    ])
+
+    return [
+      ...owned.map((itinerary) => ({ ...itinerary, accessRole: "owner" as const })),
+      ...shared
+        .filter((share) => share.itinerary)
+        .map((share) => ({ ...share.itinerary, accessRole: share.role })),
+    ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
   }
 
   async getForUser(userId: string, id: number) {
-    if (!Number.isInteger(id) || id < 1) {
-      throw new NotFoundException("Itinerary not found")
+    const access = await this.getAccess(userId, id)
+    return { ...access.itinerary, accessRole: access.role }
+  }
+
+  async listShares(ownerId: string, itineraryId: number) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    const shares = await this.shares.find({
+      where: { itineraryId },
+      relations: { user: true },
+      order: { createdAt: "ASC" },
+    })
+    return shares.map((share) => ({
+      userId: share.userId,
+      email: share.user.email,
+      name: share.user.name,
+      role: share.role,
+      createdAt: share.createdAt,
+    }))
+  }
+
+  async shareWithUser(ownerId: string, itineraryId: number, body: Record<string, unknown>) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
+    const role = body.role
+    if (!email || email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException("Enter a valid email address")
+    }
+    if (role !== "view" && role !== "edit") {
+      throw new BadRequestException("Role must be view or edit")
     }
 
-    const itinerary = await this.itineraries.findOne({
-      where: { id, userId },
-    })
-    if (!itinerary) {
-      throw new NotFoundException("Itinerary not found")
+    const recipient = await this.users.findOne({ where: { email } })
+    if (!recipient) {
+      throw new NotFoundException("No account found for that email address")
     }
-    return itinerary
+    if (recipient.id === ownerId) {
+      throw new BadRequestException("You already own this itinerary")
+    }
+
+    const share = this.shares.create({
+      itineraryId,
+      userId: recipient.id,
+      role,
+    })
+    const saved = await this.shares.save(share)
+    return {
+      userId: recipient.id,
+      email: recipient.email,
+      name: recipient.name,
+      role: saved.role,
+      createdAt: saved.createdAt,
+    }
+  }
+
+  async updateShare(ownerId: string, itineraryId: number, recipientId: string, role: unknown) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    if (role !== "view" && role !== "edit") {
+      throw new BadRequestException("Role must be view or edit")
+    }
+    const share = await this.shares.findOne({
+      where: { itineraryId, userId: recipientId },
+      relations: { user: true },
+    })
+    if (!share) {
+      throw new NotFoundException("Share not found")
+    }
+    share.role = role
+    const saved = await this.shares.save(share)
+    return {
+      userId: share.userId,
+      email: share.user.email,
+      name: share.user.name,
+      role: saved.role,
+      createdAt: saved.createdAt,
+    }
+  }
+
+  async revokeShare(ownerId: string, itineraryId: number, recipientId: string) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    const result = await this.shares.delete({ itineraryId, userId: recipientId })
+    if (!result.affected) {
+      throw new NotFoundException("Share not found")
+    }
   }
 
   async updateForUser(userId: string, id: number, body: Record<string, unknown>) {
-    const itinerary = await this.getForUser(userId, id)
+    const access = await this.getAccess(userId, id)
+    if (access.role === "view") {
+      throw new ForbiddenException("You have view-only access to this itinerary")
+    }
+    const itinerary = access.itinerary
     const input = this.parseGenerateBody(body)
 
     itinerary.destination = input.destination
@@ -197,12 +289,47 @@ export class ItineraryService {
       itinerary.content = body.content.trim()
     }
 
-    return this.itineraries.save(itinerary)
+    const saved = await this.itineraries.save(itinerary)
+    return { ...saved, accessRole: access.role }
   }
 
   async deleteForUser(userId: string, id: number) {
-    const itinerary = await this.getForUser(userId, id)
-    await this.itineraries.remove(itinerary)
+    const access = await this.getAccess(userId, id)
+    if (access.role !== "owner") {
+      throw new ForbiddenException("Only the owner can delete this itinerary")
+    }
+    await this.itineraries.remove(access.itinerary)
+  }
+
+  private async getAccess(userId: string, id: number) {
+    if (!Number.isInteger(id) || id < 1) {
+      throw new NotFoundException("Itinerary not found")
+    }
+
+    const itinerary = await this.itineraries.findOne({ where: { id } })
+    if (!itinerary) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    if (itinerary.userId === userId) {
+      return { itinerary, role: "owner" as const }
+    }
+
+    const share = await this.shares.findOne({ where: { itineraryId: id, userId } })
+    if (!share) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    return { itinerary, role: share.role }
+  }
+
+  private async getOwnedItinerary(ownerId: string, id: number) {
+    if (!Number.isInteger(id) || id < 1) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    const itinerary = await this.itineraries.findOne({ where: { id, userId: ownerId } })
+    if (!itinerary) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    return itinerary
   }
 
   private async persistGeneratedItinerary(

@@ -65,6 +65,9 @@ export class ItineraryResponse {
   @ApiProperty({ example: 42 })
   id!: number
 
+  @ApiProperty({ enum: ["owner", "view", "edit"], example: "owner" })
+  accessRole!: "owner" | "view" | "edit"
+
   @ApiProperty({ example: "clx1234567890abcdefghijk" })
   userId!: string
 

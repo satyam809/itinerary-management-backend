@@ -2,6 +2,7 @@ import "reflect-metadata"
 import { DataSource } from "typeorm"
 import { createId } from "@paralleldrive/cuid2"
 import { Itinerary } from "../entities/itinerary.entity"
+import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
 import { parseDatabaseUrl } from "./database-url"
 
@@ -14,7 +15,7 @@ async function main() {
   const dataSource = new DataSource({
     type: "mysql",
     ...parseDatabaseUrl(databaseUrl),
-    entities: [User, Itinerary],
+    entities: [User, Itinerary, ItineraryShare],
     synchronize: false,
   })
 

@@ -47,6 +47,44 @@ export class ItineraryController {
     return this.itineraries.listForUser(user.id)
   }
 
+  @Get(":id/shares")
+  @ApiOperation({ summary: "List collaborators for an itinerary owned by the signed-in user" })
+  listShares(@CurrentUser() user: AuthUser, @Param("id", ParseIntPipe) id: number) {
+    return this.itineraries.listShares(user.id, id)
+  }
+
+  @Post(":id/shares")
+  @ApiOperation({ summary: "Share an itinerary with an existing user by email" })
+  shareWithUser(
+    @CurrentUser() user: AuthUser,
+    @Param("id", ParseIntPipe) id: number,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.itineraries.shareWithUser(user.id, id, body ?? {})
+  }
+
+  @Put(":id/shares/:userId")
+  @ApiOperation({ summary: "Change a collaborator's permission" })
+  updateShare(
+    @CurrentUser() user: AuthUser,
+    @Param("id", ParseIntPipe) id: number,
+    @Param("userId") userId: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.itineraries.updateShare(user.id, id, userId, body?.role)
+  }
+
+  @Delete(":id/shares/:userId")
+  @HttpCode(204)
+  @ApiOperation({ summary: "Revoke a collaborator's access" })
+  async revokeShare(
+    @CurrentUser() user: AuthUser,
+    @Param("id", ParseIntPipe) id: number,
+    @Param("userId") userId: string,
+  ) {
+    await this.itineraries.revokeShare(user.id, id, userId)
+  }
+
   @Get(":id")
   @ApiOperation({ summary: "Get one of the signed-in user's itineraries" })
   @ApiParam({ name: "id", type: Number, description: "Positive itinerary ID", example: 42 })

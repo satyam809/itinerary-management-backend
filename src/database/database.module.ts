@@ -2,8 +2,10 @@ import { Module } from "@nestjs/common"
 import { ConfigModule, ConfigService } from "@nestjs/config"
 import { TypeOrmModule } from "@nestjs/typeorm"
 import { Itinerary } from "../entities/itinerary.entity"
+import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
 import { parseDatabaseUrl } from "./database-url"
+import { CreateItineraryShares1796628600000 } from "./migrations/1796628600000-CreateItineraryShares"
 
 @Module({
   imports: [
@@ -20,7 +22,9 @@ import { parseDatabaseUrl } from "./database-url"
         return {
           type: "mysql" as const,
           ...connection,
-          entities: [User, Itinerary],
+          entities: [User, Itinerary, ItineraryShare],
+          migrations: [CreateItineraryShares1796628600000],
+          migrationsRun: true,
           synchronize: config.get<string>("TYPEORM_SYNC") === "true",
           logging: config.get<string>("TYPEORM_LOGGING") === "true",
         }
