@@ -1,0 +1,1 @@
+export const DEFAULT_MAX_ITINERARIES_PER_USER = 5

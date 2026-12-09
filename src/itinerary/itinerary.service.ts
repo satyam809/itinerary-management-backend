@@ -1,10 +1,23 @@
-import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from "@nestjs/common"
-import { ConfigService } from "@nestjs/config"
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+} from "@nestjs/common"
+import { ConfigService, ConfigType } from "@nestjs/config"
 import { InjectRepository } from "@nestjs/typeorm"
 import { Repository } from "typeorm"
 import { AuthUser } from "../auth/auth-user"
+import { geminiConfig } from "../config/gemini.config"
 import { Itinerary } from "../entities/itinerary.entity"
+import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
+import { DEFAULT_MAX_ITINERARIES_PER_USER } from "../modules/itinerary/constants/itinerary.constants"
 import { BUDGETS, DESTINATION_TYPES, isAllowedOption, TRAVEL_STYLES } from "./itinerary.options"
 import { buildItineraryPrompt, normalizeGeneratedItinerary } from "./itinerary.prompt"
 
@@ -16,7 +29,7 @@ export class ItineraryValidationError extends Error {
 }
 
 type SaveItineraryInput = {
-  email: string
+  userId: string
   name?: string | null
   image?: string | null
   destination: string
@@ -37,18 +50,37 @@ type GenerateBody = {
   budget: string
 }
 
+type ListItineraryItem = Omit<Itinerary, "user"> & {
+  accessRole: "owner" | "edit" | "view"
+  createdBy: { name: string | null; email: string } | null
+}
+
 const REQUIRED_FIELDS =
   "`destination`, `numberOfDays` (1-30), `destinationType`, `travelStyle`, `budget`, and `startingLocation` are required"
 
 @Injectable()
 export class ItineraryService {
   private readonly logger = new Logger(ItineraryService.name)
+  private readonly maxItinerariesPerUser: number
+  private readonly itineraryLimitMessage: string
 
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Itinerary) private readonly itineraries: Repository<Itinerary>,
+    @InjectRepository(ItineraryShare) private readonly shares: Repository<ItineraryShare>,
     private readonly config: ConfigService,
-  ) {}
+    @Inject(geminiConfig.KEY) private readonly gemini: ConfigType<typeof geminiConfig>,
+  ) {
+    const configuredLimit = this.config.get<string>("MAX_ITINERARIES_PER_USER")
+      ?? String(DEFAULT_MAX_ITINERARIES_PER_USER)
+    const parsedLimit = Number(configuredLimit.trim())
+    if (!/^\d+$/.test(configuredLimit.trim()) || !Number.isSafeInteger(parsedLimit)) {
+      throw new Error("MAX_ITINERARIES_PER_USER must be a non-negative integer")
+    }
+
+    this.maxItinerariesPerUser = parsedLimit
+    this.itineraryLimitMessage = `You can create a maximum of ${parsedLimit} itineraries.`
+  }
 
   parseGenerateBody(body: Record<string, unknown>): GenerateBody {
     const destination = typeof body.destination === "string" ? body.destination.trim() : ""
@@ -82,28 +114,39 @@ export class ItineraryService {
   }
 
   async generate(input: GenerateBody, user: AuthUser) {
+    await this.assertCanCreateItinerary(user)
     const prompt = buildItineraryPrompt(input)
-    const ollamaUrl = this.config.get<string>("OLLAMA_URL") || "https://ollama.com/api/generate"
-    const ollamaModel = this.config.get<string>("OLLAMA_MODEL") || "gpt-oss:120b"
-    const headers: Record<string, string> = { "Content-Type": "application/json" }
-    const apiKey = this.config.get<string>("OLLAMA_API_KEY")
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`
+    const apiKey = this.config.get<string>("GEMINI_API_KEY")?.trim()
+    if (!apiKey) {
+      throw new InternalServerErrorException("Gemini API key is not configured")
     }
 
     let res: Response
-    try {
-      res = await fetch(ollamaUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ model: ollamaModel, prompt, stream: false, format: "json" }),
-      })
-    } catch (fetchErr) {
-      this.logger.error("Network error contacting Ollama", fetchErr instanceof Error ? fetchErr.stack : String(fetchErr))
-      throw new HttpException(
-        { error: "Network error when contacting Ollama service", detail: String(fetchErr) },
-        HttpStatus.BAD_GATEWAY,
-      )
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        res = await fetch(this.gemini.apiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+          }),
+        })
+      } catch (fetchErr) {
+        this.logger.error("Network error contacting Gemini", fetchErr instanceof Error ? fetchErr.stack : String(fetchErr))
+        throw new HttpException(
+          { error: "Network error when contacting Gemini service", detail: String(fetchErr) },
+          HttpStatus.BAD_GATEWAY,
+        )
+      }
+
+      if (res.status !== HttpStatus.SERVICE_UNAVAILABLE || attempt >= this.gemini.unavailableRetries) {
+        break
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, this.gemini.retryDelayMs * (attempt + 1)))
     }
 
     let textBody: string | null = null
@@ -116,32 +159,33 @@ export class ItineraryService {
         data = null
       }
     } catch (error) {
-      this.logger.error("Failed reading Ollama response body", error instanceof Error ? error.stack : String(error))
+      this.logger.error("Failed reading Gemini response body", error instanceof Error ? error.stack : String(error))
     }
 
     if (!res.ok) {
       const headersObj = Object.fromEntries(res.headers.entries())
       const result: Record<string, unknown> = {
-        error: "Ollama service returned non-OK status",
+        error: res.status === HttpStatus.SERVICE_UNAVAILABLE
+          ? "Gemini is temporarily unavailable. Please try again shortly."
+          : "Gemini service returned non-OK status",
         status: res.status,
         headers: headersObj,
         body: textBody,
       }
       if (res.status === 401) {
-        result.hint =
-          "401 Unauthorized — check OLLAMA_API_KEY and OLLAMA_URL; cloud endpoints typically require a bearer API key."
+        result.hint = "401 Unauthorized — check that GEMINI_API_KEY is valid and enabled for the Gemini API."
       }
-      throw new HttpException(result, HttpStatus.BAD_GATEWAY)
+      const status = res.status === HttpStatus.SERVICE_UNAVAILABLE
+        ? HttpStatus.SERVICE_UNAVAILABLE
+        : HttpStatus.BAD_GATEWAY
+      throw new HttpException(result, status)
     }
 
     const extracted = this.extractText(data)
-    if (!extracted && textBody) {
-      return this.persistGeneratedItinerary(textBody, textBody, input, user)
-    }
     if (!extracted) {
       throw new HttpException(
         {
-          error: "Invalid response from Ollama service",
+          error: "Invalid response from Gemini service",
           status: res.status,
           headers: Object.fromEntries(res.headers.entries()),
           body: textBody,
@@ -154,29 +198,232 @@ export class ItineraryService {
     return this.persistGeneratedItinerary(extracted, data, input, user)
   }
 
-  async listForUser(userId: string) {
-    return this.itineraries.find({
-      where: { userId },
-      order: { createdAt: "DESC" },
-    })
+  async listForUser(
+    user: AuthUser,
+    options: {
+      page?: string
+      limit?: string
+      sortBy?: string
+      sortDirection?: string
+    } = {},
+  ) {
+    const page = this.parsePositiveInteger(options.page, 1)
+    const limit = Math.min(this.parsePositiveInteger(options.limit, 10), 100)
+    const sortBy = [
+      "destination",
+      "days",
+      "destinationType",
+      "travelStyle",
+      "budget",
+      "startingLocation",
+      "createdAt",
+      "createdBy",
+    ].includes(options.sortBy ?? "")
+      ? options.sortBy!
+      : "createdAt"
+    const sortDirection = options.sortDirection === "asc" ? "asc" : "desc"
+
+    let itineraries: ListItineraryItem[]
+
+    if (user.role === "super_admin") {
+      const found = await this.itineraries.find({
+        relations: { user: true },
+      })
+      itineraries = found.map((itinerary) => ({
+        ...this.withCreator(itinerary),
+        accessRole: itinerary.userId === user.id ? "owner" as const : "view" as const,
+      })) as ListItineraryItem[]
+    } else {
+      const [owned, shared] = await Promise.all([
+        this.itineraries.find({
+          where: { userId: user.id },
+          relations: { user: true },
+        }),
+        this.shares.find({
+          where: { userId: user.id },
+          relations: { itinerary: { user: true } },
+        }),
+      ])
+
+      itineraries = [
+        ...owned.map((itinerary) => ({
+          ...this.withCreator(itinerary),
+          accessRole: "owner" as const,
+        })),
+        ...shared
+          .filter((share) => share.itinerary)
+          .map((share) => ({
+            ...this.withCreator(share.itinerary),
+            accessRole: share.role as "owner" | "edit" | "view",
+          })),
+      ] as ListItineraryItem[]
+    }
+
+    itineraries.sort((a, b) => this.compareItineraries(a, b, sortBy, sortDirection))
+
+    const total = itineraries.length
+    const totalPages = Math.max(1, Math.ceil(total / limit))
+    const safePage = Math.min(page, totalPages)
+    const offset = (safePage - 1) * limit
+
+    return {
+      items: itineraries.slice(offset, offset + limit),
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+    }
   }
 
-  async getForUser(userId: string, id: number) {
-    if (!Number.isInteger(id) || id < 1) {
-      throw new NotFoundException("Itinerary not found")
+  async getForUser(user: AuthUser, id: number) {
+    if (user.role === "super_admin") {
+      if (!Number.isInteger(id) || id < 1) {
+        throw new NotFoundException("Itinerary not found")
+      }
+
+      const itinerary = await this.itineraries.findOne({ where: { id } })
+      if (!itinerary) {
+        throw new NotFoundException("Itinerary not found")
+      }
+      return {
+        ...itinerary,
+        accessRole: itinerary.userId === user.id ? "owner" as const : "view" as const,
+      }
     }
 
-    const itinerary = await this.itineraries.findOne({
-      where: { id, userId },
-    })
-    if (!itinerary) {
-      throw new NotFoundException("Itinerary not found")
+    const access = await this.getAccess(user.id, id)
+    return { ...access.itinerary, accessRole: access.role }
+  }
+
+  private parsePositiveInteger(value: string | undefined, fallback: number) {
+    if (!value || !/^\d+$/.test(value)) return fallback
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
+  }
+
+  private compareItineraries(
+    a: ListItineraryItem,
+    b: ListItineraryItem,
+    sortBy: string,
+    sortDirection: "asc" | "desc",
+  ) {
+    let left: string | number
+    let right: string | number
+
+    if (sortBy === "createdBy") {
+      left = (a.createdBy?.name || a.createdBy?.email || "").toLowerCase()
+      right = (b.createdBy?.name || b.createdBy?.email || "").toLowerCase()
+    } else if (sortBy === "createdAt") {
+      left = new Date(a.createdAt).getTime()
+      right = new Date(b.createdAt).getTime()
+    } else {
+      const valuesA = a as unknown as Record<string, unknown>
+      const valuesB = b as unknown as Record<string, unknown>
+      const valueA = valuesA[sortBy]
+      const valueB = valuesB[sortBy]
+      left = typeof valueA === "string" ? valueA.toLowerCase() : Number(valueA) || 0
+      right = typeof valueB === "string" ? valueB.toLowerCase() : Number(valueB) || 0
     }
-    return itinerary
+
+    const comparison = left < right ? -1 : left > right ? 1 : 0
+    return sortDirection === "asc" ? comparison : -comparison
+  }
+
+  private withCreator<T extends Itinerary>(itinerary: T) {
+    const { user, ...data } = itinerary
+    return {
+      ...data,
+      createdBy: user ? { name: user.name, email: user.email } : null,
+    }
+  }
+
+  async listShares(ownerId: string, itineraryId: number) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    const shares = await this.shares.find({
+      where: { itineraryId },
+      relations: { user: true },
+      order: { createdAt: "ASC" },
+    })
+    return shares.map((share) => ({
+      userId: share.userId,
+      email: share.user.email,
+      name: share.user.name,
+      role: share.role,
+      createdAt: share.createdAt,
+    }))
+  }
+
+  async shareWithUser(ownerId: string, itineraryId: number, body: Record<string, unknown>) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
+    const role = body.role
+    if (!email || email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException("Enter a valid email address")
+    }
+    if (role !== "view" && role !== "edit") {
+      throw new BadRequestException("Role must be view or edit")
+    }
+
+    const recipient = await this.users.findOne({ where: { email } })
+    if (!recipient) {
+      throw new NotFoundException("No account found for that email address")
+    }
+    if (recipient.id === ownerId) {
+      throw new BadRequestException("You already own this itinerary")
+    }
+
+    const share = this.shares.create({
+      itineraryId,
+      userId: recipient.id,
+      role,
+    })
+    const saved = await this.shares.save(share)
+    return {
+      userId: recipient.id,
+      email: recipient.email,
+      name: recipient.name,
+      role: saved.role,
+      createdAt: saved.createdAt,
+    }
+  }
+
+  async updateShare(ownerId: string, itineraryId: number, recipientId: string, role: unknown) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    if (role !== "view" && role !== "edit") {
+      throw new BadRequestException("Role must be view or edit")
+    }
+    const share = await this.shares.findOne({
+      where: { itineraryId, userId: recipientId },
+      relations: { user: true },
+    })
+    if (!share) {
+      throw new NotFoundException("Share not found")
+    }
+    share.role = role
+    const saved = await this.shares.save(share)
+    return {
+      userId: share.userId,
+      email: share.user.email,
+      name: share.user.name,
+      role: saved.role,
+      createdAt: saved.createdAt,
+    }
+  }
+
+  async revokeShare(ownerId: string, itineraryId: number, recipientId: string) {
+    await this.getOwnedItinerary(ownerId, itineraryId)
+    const result = await this.shares.delete({ itineraryId, userId: recipientId })
+    if (!result.affected) {
+      throw new NotFoundException("Share not found")
+    }
   }
 
   async updateForUser(userId: string, id: number, body: Record<string, unknown>) {
-    const itinerary = await this.getForUser(userId, id)
+    const access = await this.getAccess(userId, id)
+    if (access.role === "view") {
+      throw new ForbiddenException("You have view-only access to this itinerary")
+    }
+    const itinerary = access.itinerary
     const input = this.parseGenerateBody(body)
 
     itinerary.destination = input.destination
@@ -189,12 +436,47 @@ export class ItineraryService {
       itinerary.content = body.content.trim()
     }
 
-    return this.itineraries.save(itinerary)
+    const saved = await this.itineraries.save(itinerary)
+    return { ...saved, accessRole: access.role }
   }
 
   async deleteForUser(userId: string, id: number) {
-    const itinerary = await this.getForUser(userId, id)
-    await this.itineraries.remove(itinerary)
+    const access = await this.getAccess(userId, id)
+    if (access.role !== "owner") {
+      throw new ForbiddenException("Only the owner can delete this itinerary")
+    }
+    await this.itineraries.remove(access.itinerary)
+  }
+
+  private async getAccess(userId: string, id: number) {
+    if (!Number.isInteger(id) || id < 1) {
+      throw new NotFoundException("Itinerary not found")
+    }
+
+    const itinerary = await this.itineraries.findOne({ where: { id } })
+    if (!itinerary) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    if (itinerary.userId === userId) {
+      return { itinerary, role: "owner" as const }
+    }
+
+    const share = await this.shares.findOne({ where: { itineraryId: id, userId } })
+    if (!share) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    return { itinerary, role: share.role }
+  }
+
+  private async getOwnedItinerary(ownerId: string, id: number) {
+    if (!Number.isInteger(id) || id < 1) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    const itinerary = await this.itineraries.findOne({ where: { id, userId: ownerId } })
+    if (!itinerary) {
+      throw new NotFoundException("Itinerary not found")
+    }
+    return itinerary
   }
 
   private async persistGeneratedItinerary(
@@ -206,7 +488,7 @@ export class ItineraryService {
     try {
       const content = normalizeGeneratedItinerary(text)
       const itinerary = await this.saveItinerary({
-        email: user.email,
+        userId: user.id,
         name: user.name,
         image: user.image,
         destination: input.destination,
@@ -235,6 +517,9 @@ export class ItineraryService {
       if (error instanceof ItineraryValidationError) {
         throw new BadRequestException(error.message)
       }
+      if (error instanceof ForbiddenException) {
+        throw error
+      }
       this.logger.error("Failed to save itinerary", error instanceof Error ? error.stack : String(error))
       throw new HttpException(
         { error: "Itinerary was generated but could not be saved" },
@@ -244,42 +529,32 @@ export class ItineraryService {
   }
 
   private extractText(data: unknown): string | null {
-    if (data == null || typeof data !== "object" && typeof data !== "string") {
+    if (data == null || typeof data !== "object") {
       return null
     }
-    if (typeof data === "string") return data
 
     const record = data as Record<string, unknown>
-    if (typeof record.output === "string") return record.output
-    if (typeof record.text === "string") return record.text
-    if (typeof record.response === "string") return record.response
-    if (Array.isArray(record.results) && record.results.length) {
-      return record.results
-        .map((item) => {
-          if (item && typeof item === "object") {
-            const row = item as Record<string, unknown>
-            return (row.text ?? row.content ?? String(item)) as string
-          }
-          return String(item)
-        })
-        .join("\n")
-    }
-    if (Array.isArray(record.responses) && record.responses.length) {
-      return record.responses
-        .map((item) => {
-          if (item && typeof item === "object") {
-            const row = item as Record<string, unknown>
-            return (row.content ?? row.text ?? String(item)) as string
-          }
-          return String(item)
-        })
-        .join("\n")
-    }
-    return null
+    const candidates = record.candidates
+    if (!Array.isArray(candidates) || candidates.length === 0) return null
+
+    const candidate = candidates[0]
+    if (candidate == null || typeof candidate !== "object") return null
+    const content = (candidate as Record<string, unknown>).content
+    if (content == null || typeof content !== "object") return null
+    const parts = (content as Record<string, unknown>).parts
+    if (!Array.isArray(parts)) return null
+
+    const text = parts
+      .filter((part): part is Record<string, unknown> => part != null && typeof part === "object")
+      .map((part) => part.text)
+      .filter((part): part is string => typeof part === "string")
+      .join("")
+      .trim()
+
+    return text || null
   }
 
   private async saveItinerary(input: SaveItineraryInput) {
-    const email = this.requireText(input.email, "Email", 255).toLowerCase()
     const destination = this.requireText(input.destination, "Destination", 255)
     const startingLocation = this.requireText(input.startingLocation, "Starting location", 255)
     const destinationType = this.requireOption(input.destinationType, DESTINATION_TYPES, "Destination type")
@@ -297,23 +572,51 @@ export class ItineraryService {
       throw new ItineraryValidationError("Days must be a whole number between 1 and 30")
     }
 
-    const existing = await this.users.findOne({ where: { email } })
-    const user = existing
-      ? await this.users.save(this.users.merge(existing, { name, image }))
-      : await this.users.save(this.users.create({ email, name, image }))
+    return this.users.manager.transaction(async (manager) => {
+      const users = manager.getRepository(User)
+      const user = await users.findOne({
+        where: { id: input.userId },
+        lock: { mode: "pessimistic_write" },
+      })
+      if (!user) {
+        throw new InternalServerErrorException("Authenticated user no longer exists")
+      }
+      if (user.role !== "super_admin") {
+        const count = await manager.getRepository(Itinerary).count({ where: { userId: user.id } })
+        if (count >= this.maxItinerariesPerUser) {
+          throw new ForbiddenException(this.itineraryLimitMessage)
+        }
+      }
 
-    return this.itineraries.save(
-      this.itineraries.create({
-        userId: user.id,
-        destination,
-        days,
-        destinationType,
-        travelStyle,
-        budget,
-        startingLocation,
-        content,
-      }),
-    )
+      user.name = name
+      user.image = image
+      await users.save(user)
+
+      const itineraries = manager.getRepository(Itinerary)
+      return itineraries.save(
+        itineraries.create({
+          userId: user.id,
+          destination,
+          days,
+          destinationType,
+          travelStyle,
+          budget,
+          startingLocation,
+          content,
+        }),
+      )
+    })
+  }
+
+  private async assertCanCreateItinerary(user: AuthUser) {
+    if (user.role === "super_admin") {
+      return
+    }
+
+    const count = await this.itineraries.count({ where: { userId: user.id } })
+    if (count >= this.maxItinerariesPerUser) {
+      throw new ForbiddenException(this.itineraryLimitMessage)
+    }
   }
 
   private requireText(value: string, label: string, maxLength: number) {
