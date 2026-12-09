@@ -41,12 +41,12 @@ export class ItineraryController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: "List the signed-in user's itineraries" })
+  @ApiOperation({ summary: "List itineraries available to the signed-in user" })
   @ApiOkResponse({ type: ItineraryResponse, isArray: true })
   @ApiUnauthorizedResponse({ description: "Bearer token is missing, invalid, or expired", type: ErrorResponse })
   @ApiInternalServerErrorResponse({ description: "Itineraries could not be loaded", type: ErrorResponse })
   list(@CurrentUser() user: AuthUser) {
-    return this.itineraries.listForUser(user.id)
+    return this.itineraries.listForUser(user)
   }
 
   @Get(":id/shares")
@@ -88,7 +88,7 @@ export class ItineraryController {
   }
 
   @Get(":id")
-  @ApiOperation({ summary: "Get one of the signed-in user's itineraries" })
+  @ApiOperation({ summary: "Get an itinerary available to the signed-in user" })
   @ApiParam({ name: "id", type: Number, description: "Positive itinerary ID", example: 42 })
   @ApiOkResponse({ type: ItineraryResponse })
   @ApiBadRequestResponse({ description: "ID must be an integer", type: ErrorResponse })
@@ -96,7 +96,7 @@ export class ItineraryController {
   @ApiNotFoundResponse({ description: "Itinerary does not exist for this user", type: ErrorResponse })
   @ApiInternalServerErrorResponse({ description: "Itinerary could not be loaded", type: ErrorResponse })
   getOne(@CurrentUser() user: AuthUser, @Param("id", ParseIntPipe) id: number) {
-    return this.itineraries.getForUser(user.id, id)
+    return this.itineraries.getForUser(user, id)
   }
 
   @Put(":id")

@@ -193,29 +193,70 @@ export class ItineraryService {
     return this.persistGeneratedItinerary(extracted, data, input, user)
   }
 
-  async listForUser(userId: string) {
+  async listForUser(user: AuthUser) {
+    if (user.role === "super_admin") {
+      const itineraries = await this.itineraries.find({
+        relations: { user: true },
+        order: { createdAt: "DESC" },
+      })
+      return itineraries.map((itinerary) => ({
+        ...this.withCreator(itinerary),
+        accessRole: itinerary.userId === user.id ? "owner" as const : "view" as const,
+      }))
+    }
+
     const [owned, shared] = await Promise.all([
       this.itineraries.find({
-        where: { userId },
+        where: { userId: user.id },
+        relations: { user: true },
         order: { createdAt: "DESC" },
       }),
       this.shares.find({
-        where: { userId },
-        relations: { itinerary: true },
+        where: { userId: user.id },
+        relations: { itinerary: { user: true } },
       }),
     ])
 
     return [
-      ...owned.map((itinerary) => ({ ...itinerary, accessRole: "owner" as const })),
+      ...owned.map((itinerary) => ({
+        ...this.withCreator(itinerary),
+        accessRole: "owner" as const,
+      })),
       ...shared
         .filter((share) => share.itinerary)
-        .map((share) => ({ ...share.itinerary, accessRole: share.role })),
+        .map((share) => ({
+          ...this.withCreator(share.itinerary),
+          accessRole: share.role,
+        })),
     ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
   }
 
-  async getForUser(userId: string, id: number) {
-    const access = await this.getAccess(userId, id)
+  async getForUser(user: AuthUser, id: number) {
+    if (user.role === "super_admin") {
+      if (!Number.isInteger(id) || id < 1) {
+        throw new NotFoundException("Itinerary not found")
+      }
+
+      const itinerary = await this.itineraries.findOne({ where: { id } })
+      if (!itinerary) {
+        throw new NotFoundException("Itinerary not found")
+      }
+      return {
+        ...itinerary,
+        accessRole: itinerary.userId === user.id ? "owner" as const : "view" as const,
+      }
+    }
+
+    const access = await this.getAccess(user.id, id)
     return { ...access.itinerary, accessRole: access.role }
+  }
+
+  private withCreator<T extends Itinerary>(itinerary: T) {
+    const { user, ...data } = itinerary
+    return {
+      ...data,
+      createdBy: user ? { name: user.name, email: user.email } : null,
+    }
   }
 
   async listShares(ownerId: string, itineraryId: number) {
