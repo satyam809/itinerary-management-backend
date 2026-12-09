@@ -11,6 +11,7 @@ import {
   ApiOperation,
   ApiParam,
   ApiResponse,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
@@ -150,6 +151,7 @@ export class ItineraryController {
     },
   })
   @ApiBadGatewayResponse({ description: "Itinerary generation provider failed", type: ErrorResponse })
+  @ApiServiceUnavailableResponse({ description: "Gemini is temporarily unavailable", type: ErrorResponse })
   @ApiResponse({ status: 500, description: "Generated itinerary could not be saved", type: ErrorResponse })
   async generate(
     @Body() body: Record<string, unknown>,

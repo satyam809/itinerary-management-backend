@@ -51,6 +51,8 @@ const REQUIRED_FIELDS =
   "`destination`, `numberOfDays` (1-30), `destinationType`, `travelStyle`, `budget`, and `startingLocation` are required"
 const GEMINI_API_URL =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+const GEMINI_UNAVAILABLE_RETRIES = 2
+const GEMINI_RETRY_DELAY_MS = 500
 const DEFAULT_MAX_ITINERARIES_PER_USER = 5
 
 @Injectable()
@@ -116,23 +118,31 @@ export class ItineraryService {
     }
 
     let res: Response
-    try {
-      res = await fetch(GEMINI_API_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-        }),
-      })
-    } catch (fetchErr) {
-      this.logger.error("Network error contacting Gemini", fetchErr instanceof Error ? fetchErr.stack : String(fetchErr))
-      throw new HttpException(
-        { error: "Network error when contacting Gemini service", detail: String(fetchErr) },
-        HttpStatus.BAD_GATEWAY,
-      )
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        res = await fetch(GEMINI_API_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+          }),
+        })
+      } catch (fetchErr) {
+        this.logger.error("Network error contacting Gemini", fetchErr instanceof Error ? fetchErr.stack : String(fetchErr))
+        throw new HttpException(
+          { error: "Network error when contacting Gemini service", detail: String(fetchErr) },
+          HttpStatus.BAD_GATEWAY,
+        )
+      }
+
+      if (res.status !== HttpStatus.SERVICE_UNAVAILABLE || attempt >= GEMINI_UNAVAILABLE_RETRIES) {
+        break
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, GEMINI_RETRY_DELAY_MS * (attempt + 1)))
     }
 
     let textBody: string | null = null
@@ -151,7 +161,9 @@ export class ItineraryService {
     if (!res.ok) {
       const headersObj = Object.fromEntries(res.headers.entries())
       const result: Record<string, unknown> = {
-        error: "Gemini service returned non-OK status",
+        error: res.status === HttpStatus.SERVICE_UNAVAILABLE
+          ? "Gemini is temporarily unavailable. Please try again shortly."
+          : "Gemini service returned non-OK status",
         status: res.status,
         headers: headersObj,
         body: textBody,
@@ -159,7 +171,10 @@ export class ItineraryService {
       if (res.status === 401) {
         result.hint = "401 Unauthorized — check that GEMINI_API_KEY is valid and enabled for the Gemini API."
       }
-      throw new HttpException(result, HttpStatus.BAD_GATEWAY)
+      const status = res.status === HttpStatus.SERVICE_UNAVAILABLE
+        ? HttpStatus.SERVICE_UNAVAILABLE
+        : HttpStatus.BAD_GATEWAY
+      throw new HttpException(result, status)
     }
 
     const extracted = this.extractText(data)
