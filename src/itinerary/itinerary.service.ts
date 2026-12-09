@@ -3,18 +3,21 @@ import {
   ForbiddenException,
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from "@nestjs/common"
-import { ConfigService } from "@nestjs/config"
+import { ConfigService, ConfigType } from "@nestjs/config"
 import { InjectRepository } from "@nestjs/typeorm"
 import { Repository } from "typeorm"
 import { AuthUser } from "../auth/auth-user"
+import { geminiConfig } from "../config/gemini.config"
 import { Itinerary } from "../entities/itinerary.entity"
 import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
+import { DEFAULT_MAX_ITINERARIES_PER_USER } from "../modules/itinerary/constants/itinerary.constants"
 import { BUDGETS, DESTINATION_TYPES, isAllowedOption, TRAVEL_STYLES } from "./itinerary.options"
 import { buildItineraryPrompt, normalizeGeneratedItinerary } from "./itinerary.prompt"
 
@@ -49,11 +52,6 @@ type GenerateBody = {
 
 const REQUIRED_FIELDS =
   "`destination`, `numberOfDays` (1-30), `destinationType`, `travelStyle`, `budget`, and `startingLocation` are required"
-const GEMINI_API_URL =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
-const GEMINI_UNAVAILABLE_RETRIES = 2
-const GEMINI_RETRY_DELAY_MS = 500
-const DEFAULT_MAX_ITINERARIES_PER_USER = 5
 
 @Injectable()
 export class ItineraryService {
@@ -66,6 +64,7 @@ export class ItineraryService {
     @InjectRepository(Itinerary) private readonly itineraries: Repository<Itinerary>,
     @InjectRepository(ItineraryShare) private readonly shares: Repository<ItineraryShare>,
     private readonly config: ConfigService,
+    @Inject(geminiConfig.KEY) private readonly gemini: ConfigType<typeof geminiConfig>,
   ) {
     const configuredLimit = this.config.get<string>("MAX_ITINERARIES_PER_USER")
       ?? String(DEFAULT_MAX_ITINERARIES_PER_USER)
@@ -120,7 +119,7 @@ export class ItineraryService {
     let res: Response
     for (let attempt = 0; ; attempt += 1) {
       try {
-        res = await fetch(GEMINI_API_URL, {
+        res = await fetch(this.gemini.apiUrl, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -138,11 +137,11 @@ export class ItineraryService {
         )
       }
 
-      if (res.status !== HttpStatus.SERVICE_UNAVAILABLE || attempt >= GEMINI_UNAVAILABLE_RETRIES) {
+      if (res.status !== HttpStatus.SERVICE_UNAVAILABLE || attempt >= this.gemini.unavailableRetries) {
         break
       }
 
-      await new Promise((resolve) => setTimeout(resolve, GEMINI_RETRY_DELAY_MS * (attempt + 1)))
+      await new Promise((resolve) => setTimeout(resolve, this.gemini.retryDelayMs * (attempt + 1)))
     }
 
     let textBody: string | null = null

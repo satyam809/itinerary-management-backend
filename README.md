@@ -11,7 +11,7 @@ npm install
 cp .env.example .env
 ```
 
-Fill in `.env` (database, a Gemini API key, and an optional Unsplash key).
+Fill in `.env` (database, a Gemini API key, and an optional Unsplash key). Gemini's model URL, unavailable retry count, and retry delay are configurable with `GEMINI_API_URL`, `GEMINI_UNAVAILABLE_RETRIES`, and `GEMINI_RETRY_DELAY_MS` (defaults: the Gemini 3.5 Flash Lite endpoint, `2`, and `500` ms).
 
 Database migrations run automatically when the API starts. Ensure the MySQL user can create tables and migration metadata; no manual SQL step is needed.
 
