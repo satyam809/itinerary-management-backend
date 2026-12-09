@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, ParseIntPipe, Post, Put, Res, UseGuards } from "@nestjs/common"
+import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, ParseIntPipe, Post, Put, Query, Res, UseGuards } from "@nestjs/common"
 import {
   ApiBadGatewayResponse,
   ApiBadRequestResponse,
@@ -42,11 +42,17 @@ export class ItineraryController {
 
   @Get()
   @ApiOperation({ summary: "List itineraries available to the signed-in user" })
-  @ApiOkResponse({ type: ItineraryResponse, isArray: true })
+  @ApiOkResponse({ description: "Paginated itineraries" })
   @ApiUnauthorizedResponse({ description: "Bearer token is missing, invalid, or expired", type: ErrorResponse })
   @ApiInternalServerErrorResponse({ description: "Itineraries could not be loaded", type: ErrorResponse })
-  list(@CurrentUser() user: AuthUser) {
-    return this.itineraries.listForUser(user)
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query("page") page?: string,
+    @Query("limit") limit?: string,
+    @Query("sortBy") sortBy?: string,
+    @Query("sortDirection") sortDirection?: string,
+  ) {
+    return this.itineraries.listForUser(user, { page, limit, sortBy, sortDirection })
   }
 
   @Get(":id/shares")

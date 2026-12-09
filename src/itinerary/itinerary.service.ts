@@ -50,6 +50,11 @@ type GenerateBody = {
   budget: string
 }
 
+type ListItineraryItem = Omit<Itinerary, "user"> & {
+  accessRole: "owner" | "edit" | "view"
+  createdBy: { name: string | null; email: string } | null
+}
+
 const REQUIRED_FIELDS =
   "`destination`, `numberOfDays` (1-30), `destinationType`, `travelStyle`, `budget`, and `startingLocation` are required"
 
@@ -193,42 +198,81 @@ export class ItineraryService {
     return this.persistGeneratedItinerary(extracted, data, input, user)
   }
 
-  async listForUser(user: AuthUser) {
+  async listForUser(
+    user: AuthUser,
+    options: {
+      page?: string
+      limit?: string
+      sortBy?: string
+      sortDirection?: string
+    } = {},
+  ) {
+    const page = this.parsePositiveInteger(options.page, 1)
+    const limit = Math.min(this.parsePositiveInteger(options.limit, 10), 100)
+    const sortBy = [
+      "destination",
+      "days",
+      "destinationType",
+      "travelStyle",
+      "budget",
+      "startingLocation",
+      "createdAt",
+      "createdBy",
+    ].includes(options.sortBy ?? "")
+      ? options.sortBy!
+      : "createdAt"
+    const sortDirection = options.sortDirection === "asc" ? "asc" : "desc"
+
+    let itineraries: ListItineraryItem[]
+
     if (user.role === "super_admin") {
-      const itineraries = await this.itineraries.find({
+      const found = await this.itineraries.find({
         relations: { user: true },
-        order: { createdAt: "DESC" },
       })
-      return itineraries.map((itinerary) => ({
+      itineraries = found.map((itinerary) => ({
         ...this.withCreator(itinerary),
         accessRole: itinerary.userId === user.id ? "owner" as const : "view" as const,
-      }))
+      })) as ListItineraryItem[]
+    } else {
+      const [owned, shared] = await Promise.all([
+        this.itineraries.find({
+          where: { userId: user.id },
+          relations: { user: true },
+        }),
+        this.shares.find({
+          where: { userId: user.id },
+          relations: { itinerary: { user: true } },
+        }),
+      ])
+
+      itineraries = [
+        ...owned.map((itinerary) => ({
+          ...this.withCreator(itinerary),
+          accessRole: "owner" as const,
+        })),
+        ...shared
+          .filter((share) => share.itinerary)
+          .map((share) => ({
+            ...this.withCreator(share.itinerary),
+            accessRole: share.role as "owner" | "edit" | "view",
+          })),
+      ] as ListItineraryItem[]
     }
 
-    const [owned, shared] = await Promise.all([
-      this.itineraries.find({
-        where: { userId: user.id },
-        relations: { user: true },
-        order: { createdAt: "DESC" },
-      }),
-      this.shares.find({
-        where: { userId: user.id },
-        relations: { itinerary: { user: true } },
-      }),
-    ])
+    itineraries.sort((a, b) => this.compareItineraries(a, b, sortBy, sortDirection))
 
-    return [
-      ...owned.map((itinerary) => ({
-        ...this.withCreator(itinerary),
-        accessRole: "owner" as const,
-      })),
-      ...shared
-        .filter((share) => share.itinerary)
-        .map((share) => ({
-          ...this.withCreator(share.itinerary),
-          accessRole: share.role,
-        })),
-    ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    const total = itineraries.length
+    const totalPages = Math.max(1, Math.ceil(total / limit))
+    const safePage = Math.min(page, totalPages)
+    const offset = (safePage - 1) * limit
+
+    return {
+      items: itineraries.slice(offset, offset + limit),
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+    }
   }
 
   async getForUser(user: AuthUser, id: number) {
@@ -249,6 +293,40 @@ export class ItineraryService {
 
     const access = await this.getAccess(user.id, id)
     return { ...access.itinerary, accessRole: access.role }
+  }
+
+  private parsePositiveInteger(value: string | undefined, fallback: number) {
+    if (!value || !/^\d+$/.test(value)) return fallback
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
+  }
+
+  private compareItineraries(
+    a: ListItineraryItem,
+    b: ListItineraryItem,
+    sortBy: string,
+    sortDirection: "asc" | "desc",
+  ) {
+    let left: string | number
+    let right: string | number
+
+    if (sortBy === "createdBy") {
+      left = (a.createdBy?.name || a.createdBy?.email || "").toLowerCase()
+      right = (b.createdBy?.name || b.createdBy?.email || "").toLowerCase()
+    } else if (sortBy === "createdAt") {
+      left = new Date(a.createdAt).getTime()
+      right = new Date(b.createdAt).getTime()
+    } else {
+      const valuesA = a as unknown as Record<string, unknown>
+      const valuesB = b as unknown as Record<string, unknown>
+      const valueA = valuesA[sortBy]
+      const valueB = valuesB[sortBy]
+      left = typeof valueA === "string" ? valueA.toLowerCase() : Number(valueA) || 0
+      right = typeof valueB === "string" ? valueB.toLowerCase() : Number(valueB) || 0
+    }
+
+    const comparison = left < right ? -1 : left > right ? 1 : 0
+    return sortDirection === "asc" ? comparison : -comparison
   }
 
   private withCreator<T extends Itinerary>(itinerary: T) {
