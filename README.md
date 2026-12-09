@@ -41,6 +41,8 @@ Start the API, then open Swagger UI at [http://localhost:3001/api/docs](http://l
 | GET | `/photos/search?query=` | Bearer | Optional trip photo (Unsplash) |
 | GET | `/users` | Public | Empty user list kept from the previous API |
 
+Regular accounts can create up to `MAX_ITINERARIES_PER_USER` itineraries, configured in `.env` (defaults to `5`). The super-admin account is exempt. Further creation attempts return `403 Forbidden` with a message describing the configured maximum.
+
 `GET /itineraries/:id/shares` lists collaborators. `POST /itineraries/:id/shares` shares with an existing user by email using `{ "email": "...", "role": "view" | "edit" }`. `PUT /itineraries/:id/shares/:userId` changes their role, and `DELETE` on that route revokes access. Only owners can manage collaborators or delete itineraries; owners and editors can update itinerary content.
 
 Swagger also documents `PUT /itineraries/:id` (update) and `DELETE /itineraries/:id` (delete).

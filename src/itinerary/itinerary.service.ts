@@ -26,7 +26,7 @@ export class ItineraryValidationError extends Error {
 }
 
 type SaveItineraryInput = {
-  email: string
+  userId: string
   name?: string | null
   image?: string | null
   destination: string
@@ -51,17 +51,30 @@ const REQUIRED_FIELDS =
   "`destination`, `numberOfDays` (1-30), `destinationType`, `travelStyle`, `budget`, and `startingLocation` are required"
 const GEMINI_API_URL =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+const DEFAULT_MAX_ITINERARIES_PER_USER = 5
 
 @Injectable()
 export class ItineraryService {
   private readonly logger = new Logger(ItineraryService.name)
+  private readonly maxItinerariesPerUser: number
+  private readonly itineraryLimitMessage: string
 
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Itinerary) private readonly itineraries: Repository<Itinerary>,
     @InjectRepository(ItineraryShare) private readonly shares: Repository<ItineraryShare>,
     private readonly config: ConfigService,
-  ) {}
+  ) {
+    const configuredLimit = this.config.get<string>("MAX_ITINERARIES_PER_USER")
+      ?? String(DEFAULT_MAX_ITINERARIES_PER_USER)
+    const parsedLimit = Number(configuredLimit.trim())
+    if (!/^\d+$/.test(configuredLimit.trim()) || !Number.isSafeInteger(parsedLimit)) {
+      throw new Error("MAX_ITINERARIES_PER_USER must be a non-negative integer")
+    }
+
+    this.maxItinerariesPerUser = parsedLimit
+    this.itineraryLimitMessage = `You can create a maximum of ${parsedLimit} itineraries.`
+  }
 
   parseGenerateBody(body: Record<string, unknown>): GenerateBody {
     const destination = typeof body.destination === "string" ? body.destination.trim() : ""
@@ -95,6 +108,7 @@ export class ItineraryService {
   }
 
   async generate(input: GenerateBody, user: AuthUser) {
+    await this.assertCanCreateItinerary(user)
     const prompt = buildItineraryPrompt(input)
     const apiKey = this.config.get<string>("GEMINI_API_KEY")?.trim()
     if (!apiKey) {
@@ -341,7 +355,7 @@ export class ItineraryService {
     try {
       const content = normalizeGeneratedItinerary(text)
       const itinerary = await this.saveItinerary({
-        email: user.email,
+        userId: user.id,
         name: user.name,
         image: user.image,
         destination: input.destination,
@@ -369,6 +383,9 @@ export class ItineraryService {
     } catch (error) {
       if (error instanceof ItineraryValidationError) {
         throw new BadRequestException(error.message)
+      }
+      if (error instanceof ForbiddenException) {
+        throw error
       }
       this.logger.error("Failed to save itinerary", error instanceof Error ? error.stack : String(error))
       throw new HttpException(
@@ -405,7 +422,6 @@ export class ItineraryService {
   }
 
   private async saveItinerary(input: SaveItineraryInput) {
-    const email = this.requireText(input.email, "Email", 255).toLowerCase()
     const destination = this.requireText(input.destination, "Destination", 255)
     const startingLocation = this.requireText(input.startingLocation, "Starting location", 255)
     const destinationType = this.requireOption(input.destinationType, DESTINATION_TYPES, "Destination type")
@@ -423,23 +439,51 @@ export class ItineraryService {
       throw new ItineraryValidationError("Days must be a whole number between 1 and 30")
     }
 
-    const existing = await this.users.findOne({ where: { email } })
-    const user = existing
-      ? await this.users.save(this.users.merge(existing, { name, image }))
-      : await this.users.save(this.users.create({ email, name, image }))
+    return this.users.manager.transaction(async (manager) => {
+      const users = manager.getRepository(User)
+      const user = await users.findOne({
+        where: { id: input.userId },
+        lock: { mode: "pessimistic_write" },
+      })
+      if (!user) {
+        throw new InternalServerErrorException("Authenticated user no longer exists")
+      }
+      if (user.role !== "super_admin") {
+        const count = await manager.getRepository(Itinerary).count({ where: { userId: user.id } })
+        if (count >= this.maxItinerariesPerUser) {
+          throw new ForbiddenException(this.itineraryLimitMessage)
+        }
+      }
 
-    return this.itineraries.save(
-      this.itineraries.create({
-        userId: user.id,
-        destination,
-        days,
-        destinationType,
-        travelStyle,
-        budget,
-        startingLocation,
-        content,
-      }),
-    )
+      user.name = name
+      user.image = image
+      await users.save(user)
+
+      const itineraries = manager.getRepository(Itinerary)
+      return itineraries.save(
+        itineraries.create({
+          userId: user.id,
+          destination,
+          days,
+          destinationType,
+          travelStyle,
+          budget,
+          startingLocation,
+          content,
+        }),
+      )
+    })
+  }
+
+  private async assertCanCreateItinerary(user: AuthUser) {
+    if (user.role === "super_admin") {
+      return
+    }
+
+    const count = await this.itineraries.count({ where: { userId: user.id } })
+    if (count >= this.maxItinerariesPerUser) {
+      throw new ForbiddenException(this.itineraryLimitMessage)
+    }
   }
 
   private requireText(value: string, label: string, maxLength: number) {

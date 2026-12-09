@@ -5,6 +5,7 @@ import { Itinerary } from "../entities/itinerary.entity"
 import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
 import { parseDatabaseUrl } from "./database-url"
+import { AddUserRole1796817600000 } from "./migrations/1796817600000-AddUserRole"
 import { CreateItineraryShares1796628600000 } from "./migrations/1796628600000-CreateItineraryShares"
 
 @Module({
@@ -23,7 +24,7 @@ import { CreateItineraryShares1796628600000 } from "./migrations/1796628600000-C
           type: "mysql" as const,
           ...connection,
           entities: [User, Itinerary, ItineraryShare],
-          migrations: [CreateItineraryShares1796628600000],
+          migrations: [CreateItineraryShares1796628600000, AddUserRole1796817600000],
           migrationsRun: true,
           synchronize: config.get<string>("TYPEORM_SYNC") === "true",
           logging: config.get<string>("TYPEORM_LOGGING") === "true",

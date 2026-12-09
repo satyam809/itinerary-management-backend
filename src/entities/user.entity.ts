@@ -11,6 +11,8 @@ import {
 import { createId } from "@paralleldrive/cuid2"
 import { Itinerary } from "./itinerary.entity"
 
+export type UserRole = "user" | "super_admin"
+
 @Entity("users")
 export class User {
   @PrimaryColumn({ type: "varchar", length: 191 })
@@ -29,6 +31,9 @@ export class User {
   @Index({ unique: true })
   @Column({ type: "varchar", length: 255 })
   email!: string
+
+  @Column({ type: "enum", enum: ["user", "super_admin"], default: "user" })
+  role!: UserRole
 
   @Column({ type: "varchar", length: 255, nullable: true })
   passwordHash!: string | null

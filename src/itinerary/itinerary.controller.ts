@@ -4,6 +4,7 @@ import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
+  ApiForbiddenResponse,
   ApiInternalServerErrorResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -135,6 +136,7 @@ export class ItineraryController {
   @ApiOperation({ summary: "Generate and save an itinerary" })
   @ApiBody({ type: GenerateItineraryRequest })
   @ApiOkResponse({ type: GenerateItineraryResponse })
+  @ApiForbiddenResponse({ description: "The signed-in user has reached the configured itinerary limit", type: ErrorResponse })
   @ApiBadRequestResponse({ description: "Required trip details are invalid", type: ErrorResponse })
   @ApiUnauthorizedResponse({ description: "Bearer token is missing, invalid, or expired", type: ErrorResponse })
   @ApiTooManyRequestsResponse({
