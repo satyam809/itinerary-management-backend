@@ -41,10 +41,13 @@ export class AuthService {
 
     const email = payload.email.trim().toLowerCase()
     const existing = await this.users.findOne({ where: { email } })
+    const role =
+      email === "satyamshivam570@gmail.com" ? "super_admin" : existing?.role ?? "user"
     const profile = {
       name: payload.name?.slice(0, 255) || existing?.name || null,
       image: payload.picture?.slice(0, 512) || existing?.image || null,
       emailVerified: existing?.emailVerified ?? new Date(),
+      role,
     }
     const user = existing
       ? await this.users.save(this.users.merge(existing, profile))
