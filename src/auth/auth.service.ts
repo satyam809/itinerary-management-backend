@@ -1,4 +1,9 @@
-import { Injectable, InternalServerErrorException, UnauthorizedException } from "@nestjs/common"
+import {
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  UnauthorizedException,
+} from "@nestjs/common"
 import { ConfigService } from "@nestjs/config"
 import { JwtService } from "@nestjs/jwt"
 import { InjectRepository } from "@nestjs/typeorm"
@@ -41,6 +46,9 @@ export class AuthService {
 
     const email = payload.email.trim().toLowerCase()
     const existing = await this.users.findOne({ where: { email } })
+    if (existing && !existing.isActive) {
+      throw new ForbiddenException("This account has been disabled. Contact an administrator.")
+    }
     const role =
       email === "satyamshivam570@gmail.com" ? "super_admin" : existing?.role ?? "user"
     const profile = {

@@ -8,7 +8,7 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule)
   const swaggerConfig = new DocumentBuilder()
     .setTitle("Itinerary Creation API")
-    .setDescription("Authentication, itinerary management, place search, and trip photo endpoints.")
+    .setDescription("Authentication, user management, itineraries, place search, and trip photo endpoints.")
     .setVersion("1.0")
     .addBearerAuth(
       {

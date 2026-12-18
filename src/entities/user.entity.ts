@@ -35,6 +35,9 @@ export class User {
   @Column({ type: "enum", enum: ["user", "super_admin"], default: "user" })
   role!: UserRole
 
+  @Column({ type: "boolean", default: true })
+  isActive!: boolean
+
   @Column({ type: "varchar", length: 255, nullable: true })
   passwordHash!: string | null
 

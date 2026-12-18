@@ -16,6 +16,9 @@ export class PublicUserResponse {
   @ApiProperty({ example: "traveler@example.com" })
   email!: string
 
+  @ApiProperty({ enum: ["user", "super_admin"], example: "user" })
+  role!: "user" | "super_admin"
+
   @ApiProperty({ example: "Alex Traveler", nullable: true })
   name!: string | null
 
@@ -163,4 +166,22 @@ export class EmptyUsersResponse {
     example: [],
   })
   users!: Record<string, never>[]
+}
+
+export class UserRecordResponse extends PublicUserResponse {
+  @ApiProperty({ example: true })
+  isActive!: boolean
+
+  @ApiProperty({ example: "2026-12-18T10:00:00.000Z", format: "date-time" })
+  createdAt!: Date
+}
+
+export class UsersResponse {
+  @ApiProperty({ type: [UserRecordResponse] })
+  users!: UserRecordResponse[]
+}
+
+export class UserStatusResponse {
+  @ApiProperty({ type: UserRecordResponse })
+  user!: UserRecordResponse
 }

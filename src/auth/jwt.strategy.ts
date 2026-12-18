@@ -30,6 +30,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!user) {
       throw new UnauthorizedException("Sign in to continue")
     }
+    if (!user.isActive) {
+      throw new UnauthorizedException("This account has been disabled. Contact an administrator.")
+    }
     return toPublicUser(user)
   }
 }

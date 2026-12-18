@@ -2,6 +2,7 @@ import { Body, Controller, Get, HttpCode, Post, UseGuards } from "@nestjs/common
 import {
   ApiBadRequestResponse,
   ApiBody,
+  ApiForbiddenResponse,
   ApiInternalServerErrorResponse,
   ApiOkResponse,
   ApiOperation,
@@ -27,6 +28,7 @@ export class AuthController {
   @ApiOkResponse({ description: "JWT and public user profile", type: GoogleLoginResponse })
   @ApiBadRequestResponse({ description: "Credential is missing or malformed", type: ErrorResponse })
   @ApiUnauthorizedResponse({ description: "Google credential is invalid or its email is unverified", type: ErrorResponse })
+  @ApiForbiddenResponse({ description: "The account has been disabled", type: ErrorResponse })
   @ApiInternalServerErrorResponse({ description: "Google sign-in is not configured", type: ErrorResponse })
   googleLogin(@Body() body: GoogleLoginDto) {
     return this.authService.googleLogin(body)
