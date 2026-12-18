@@ -2,11 +2,17 @@ import { BadRequestException, Injectable, NotFoundException } from "@nestjs/comm
 import { InjectRepository } from "@nestjs/typeorm"
 import { Repository } from "typeorm"
 import { AuthUser } from "../auth/auth-user"
+import { Itinerary } from "../entities/itinerary.entity"
+import { ItineraryShare } from "../entities/itinerary-share.entity"
 import { User } from "../entities/user.entity"
 
 @Injectable()
 export class UsersService {
-  constructor(@InjectRepository(User) private readonly users: Repository<User>) {}
+  constructor(
+    @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(Itinerary) private readonly itineraries: Repository<Itinerary>,
+    @InjectRepository(ItineraryShare) private readonly shares: Repository<ItineraryShare>,
+  ) {}
 
   async list(
     currentUserId: string,
@@ -58,9 +64,39 @@ export class UsersService {
       .skip(offset)
       .take(limit)
       .getMany()
+    const userIds = items.map(({ id }) => id)
+    const createdCounts = userIds.length
+      ? await this.itineraries
+          .createQueryBuilder("itinerary")
+          .select("itinerary.userId", "userId")
+          .addSelect("COUNT(*)", "count")
+          .where("itinerary.userId IN (:...userIds)", { userIds })
+          .groupBy("itinerary.userId")
+          .getRawMany<{ userId: string; count: string }>()
+      : []
+    const sharedCounts = userIds.length
+      ? await this.shares
+          .createQueryBuilder("share")
+          .innerJoin("share.itinerary", "itinerary")
+          .select("itinerary.userId", "userId")
+          .addSelect("COUNT(DISTINCT share.itineraryId)", "count")
+          .where("itinerary.userId IN (:...userIds)", { userIds })
+          .groupBy("itinerary.userId")
+          .getRawMany<{ userId: string; count: string }>()
+      : []
+    const createdCountByUser = new Map(
+      createdCounts.map(({ userId, count }): [string, number] => [userId, Number(count)]),
+    )
+    const sharedCountByUser = new Map(
+      sharedCounts.map(({ userId, count }): [string, number] => [userId, Number(count)]),
+    )
 
     return {
-      items,
+      items: items.map((item) => ({
+        ...item,
+        createdItinerariesCount: createdCountByUser.get(item.id) ?? 0,
+        sharedItinerariesCount: sharedCountByUser.get(item.id) ?? 0,
+      })),
       total,
       page: safePage,
       limit,

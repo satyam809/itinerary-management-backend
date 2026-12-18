@@ -193,9 +193,17 @@ export class UserRecordResponse extends PublicUserResponse {
   createdAt!: Date
 }
 
+export class UserListRecordResponse extends UserRecordResponse {
+  @ApiProperty({ example: 12, description: "Number of itineraries created by this user." })
+  createdItinerariesCount!: number
+
+  @ApiProperty({ example: 5, description: "Number of this user's itineraries shared with at least one other user." })
+  sharedItinerariesCount!: number
+}
+
 export class UsersResponse {
-  @ApiProperty({ type: [UserRecordResponse] })
-  items!: UserRecordResponse[]
+  @ApiProperty({ type: [UserListRecordResponse] })
+  items!: UserListRecordResponse[]
 
   @ApiProperty({ example: 42 })
   total!: number
