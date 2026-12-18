@@ -23,6 +23,7 @@ import { CurrentUser } from "../common/decorators/current-user.decorator"
 import { rateLimitHeaders, rateLimitMessage, RateLimitService } from "../common/rate-limit.service"
 import {
   ErrorResponse,
+  DashboardStatsResponse,
   GenerateItineraryRequest,
   GenerateItineraryResponse,
   ItineraryResponse,
@@ -39,6 +40,14 @@ export class ItineraryController {
     private readonly itineraries: ItineraryService,
     private readonly rateLimit: RateLimitService,
   ) {}
+
+  @Get("stats")
+  @ApiOperation({ summary: "Get dashboard statistics scoped to the signed-in user's role" })
+  @ApiOkResponse({ type: DashboardStatsResponse })
+  @ApiUnauthorizedResponse({ description: "****** is missing, invalid, or expired", type: ErrorResponse })
+  getDashboardStats(@CurrentUser() user: AuthUser) {
+    return this.itineraries.getDashboardStats(user)
+  }
 
   @Get()
   @ApiOperation({ summary: "List itineraries available to the signed-in user" })

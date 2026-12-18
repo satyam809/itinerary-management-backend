@@ -39,6 +39,23 @@ export class CurrentUserResponse {
   user!: PublicUserResponse
 }
 
+export class DashboardStatsResponse {
+  @ApiProperty({ example: 120 })
+  totalItineraries!: number
+
+  @ApiProperty({ example: 85 })
+  totalShares!: number
+
+  @ApiProperty({ example: 42, description: "Total registered users for super admins; collaborators for regular users." })
+  totalUsers!: number
+
+  @ApiProperty({ example: 8 })
+  itinerariesToday!: number
+
+  @ApiProperty({ example: 5 })
+  sharesToday!: number
+}
+
 export class GenerateItineraryRequest {
   @ApiProperty({ example: "Kyoto, Japan", maxLength: 255 })
   destination!: string

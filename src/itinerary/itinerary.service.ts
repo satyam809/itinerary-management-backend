@@ -275,6 +275,61 @@ export class ItineraryService {
     }
   }
 
+  async getDashboardStats(user: AuthUser) {
+    const itineraryTodayQuery = this.itineraries
+      .createQueryBuilder("itinerary")
+      .where("itinerary.createdAt >= CURRENT_DATE()")
+      .andWhere("itinerary.createdAt < CURRENT_DATE() + INTERVAL 1 DAY")
+    const shareTodayQuery = this.shares
+      .createQueryBuilder("share")
+      .where("share.createdAt >= CURRENT_DATE()")
+      .andWhere("share.createdAt < CURRENT_DATE() + INTERVAL 1 DAY")
+
+    if (user.role === "super_admin") {
+      const [totalItineraries, totalShares, totalUsers, itinerariesToday, sharesToday] =
+        await Promise.all([
+          this.itineraries.count(),
+          this.shares.count(),
+          this.users.count(),
+          itineraryTodayQuery.getCount(),
+          shareTodayQuery.getCount(),
+        ])
+
+      return { totalItineraries, totalShares, totalUsers, itinerariesToday, sharesToday }
+    }
+
+    const userSharesQuery = this.shares
+      .createQueryBuilder("share")
+      .innerJoin("share.itinerary", "itinerary")
+      .where("(itinerary.userId = :userId OR share.userId = :userId)", { userId: user.id })
+    const [ownedItineraries, receivedShares, itinerariesToday, shareStats] = await Promise.all([
+      this.itineraries.count({ where: { userId: user.id } }),
+      this.shares.count({ where: { userId: user.id } }),
+      itineraryTodayQuery
+        .andWhere("itinerary.userId = :userId", { userId: user.id })
+        .getCount(),
+      userSharesQuery
+        .select("COUNT(*)", "totalShares")
+        .addSelect(
+          "SUM(CASE WHEN share.createdAt >= CURRENT_DATE() AND share.createdAt < CURRENT_DATE() + INTERVAL 1 DAY THEN 1 ELSE 0 END)",
+          "sharesToday",
+        )
+        .addSelect(
+          "COUNT(DISTINCT CASE WHEN itinerary.userId = :userId THEN share.userId ELSE itinerary.userId END)",
+          "totalUsers",
+        )
+        .getRawOne<{ totalShares: string; sharesToday: string; totalUsers: string }>(),
+    ])
+
+    return {
+      totalItineraries: ownedItineraries + receivedShares,
+      totalShares: Number(shareStats?.totalShares ?? 0),
+      totalUsers: Number(shareStats?.totalUsers ?? 0),
+      itinerariesToday,
+      sharesToday: Number(shareStats?.sharesToday ?? 0),
+    }
+  }
+
   async getForUser(user: AuthUser, id: number) {
     if (user.role === "super_admin") {
       if (!Number.isInteger(id) || id < 1) {
