@@ -178,7 +178,19 @@ export class UserRecordResponse extends PublicUserResponse {
 
 export class UsersResponse {
   @ApiProperty({ type: [UserRecordResponse] })
-  users!: UserRecordResponse[]
+  items!: UserRecordResponse[]
+
+  @ApiProperty({ example: 42 })
+  total!: number
+
+  @ApiProperty({ example: 1 })
+  page!: number
+
+  @ApiProperty({ example: 10 })
+  limit!: number
+
+  @ApiProperty({ example: 5 })
+  totalPages!: number
 }
 
 export class UserStatusResponse {

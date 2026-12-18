@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common"
 import { InjectRepository } from "@nestjs/typeorm"
-import { Not, Repository } from "typeorm"
+import { Repository } from "typeorm"
 import { AuthUser } from "../auth/auth-user"
 import { User } from "../entities/user.entity"
 
@@ -8,21 +8,70 @@ import { User } from "../entities/user.entity"
 export class UsersService {
   constructor(@InjectRepository(User) private readonly users: Repository<User>) {}
 
-  async list(currentUserId: string) {
-    const records = await this.users.find({
-      where: { id: Not(currentUserId) },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        image: true,
-        isActive: true,
-        createdAt: true,
-      },
-      order: { createdAt: "ASC" },
-    })
-    return { users: records }
+  async list(
+    currentUserId: string,
+    options: {
+      page?: string
+      limit?: string
+      sortBy?: string
+      sortDirection?: string
+      search?: string
+    } = {},
+  ) {
+    const page = this.parsePositiveInteger(options.page, 1)
+    const limit = Math.min(this.parsePositiveInteger(options.limit, 10), 100)
+    const sortColumn =
+      options.sortBy === "name"
+        ? "user.name"
+        : options.sortBy === "email"
+          ? "user.email"
+          : "user.createdAt"
+    const sortDirection = options.sortDirection === "asc" ? "ASC" : "DESC"
+    const search = options.search?.trim()
+    const query = this.users
+      .createQueryBuilder("user")
+      .select([
+        "user.id",
+        "user.name",
+        "user.email",
+        "user.role",
+        "user.image",
+        "user.isActive",
+        "user.createdAt",
+      ])
+      .where("user.id != :currentUserId", { currentUserId })
+
+    if (search) {
+      query.andWhere(
+        "(LOWER(user.name) LIKE :search OR LOWER(user.email) LIKE :search)",
+        { search: `%${search.toLowerCase()}%` },
+      )
+    }
+
+    const total = await query.getCount()
+    const totalPages = Math.max(1, Math.ceil(total / limit))
+    const safePage = Math.min(page, totalPages)
+    const offset = (safePage - 1) * limit
+    const items = await query
+      .orderBy(sortColumn, sortDirection)
+      .addOrderBy("user.id", "ASC")
+      .skip(offset)
+      .take(limit)
+      .getMany()
+
+    return {
+      items,
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+    }
+  }
+
+  private parsePositiveInteger(value: string | undefined, fallback: number) {
+    if (!value || !/^\d+$/.test(value)) return fallback
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
   }
 
   async setStatus(id: string, isActive: boolean, currentUser: AuthUser) {
